@@ -90,6 +90,7 @@ fragment PrFields on PullRequest {
 }`;
 
 interface GraphQLError {
+  type?: string;
   message: string;
   path?: Array<string | number>;
 }
@@ -101,8 +102,6 @@ interface GraphQLResponse<T> {
 
 const PERMISSION_HINTS: Record<string, string> = {
   statusCheckRollup: "Needs Commit statuses: read.",
-  contexts:
-    "Check runs such as GitHub Actions need the Checks permission, which fine-grained tokens cannot have. The overall CI state is still shown, but failing check names need a classic token with the repo scope.",
   commits: "Needs Contents: read.",
   mergeable: "Needs Contents: read.",
   reviews: "Needs Pull requests: read.",
@@ -133,6 +132,8 @@ export function describeErrors(errors: GraphQLError[], data: unknown): string[] 
   const groups = new Map<string, { message: string; field: string | null; item: boolean; repos: Set<string> }>();
   for (const error of errors) {
     const path = error.path ?? [];
+    // Fine-grained tokens cannot be granted Checks, so check runs are always forbidden; the rollup state still loads.
+    if (error.type === "FORBIDDEN" && path.includes("contexts")) continue;
     let node: unknown = data;
     let repo: string | null = null;
     for (const segment of path) {
