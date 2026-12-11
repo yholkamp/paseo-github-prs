@@ -20,6 +20,8 @@ import { readConfigFile, writeConfigFile } from "./storage";
 import { listGitWorkspaces, type Paseo, type Workspace } from "./workspaces";
 
 type Preferences = PluginSettings<typeof preferences.schema>;
+type PreferenceValues = z.infer<typeof preferences.schema>;
+type WorkspaceHandle = ReturnType<Paseo["workspaces"]["ref"]>;
 
 interface Job extends ReviewJob {
   finishedAt: number | null;
@@ -39,6 +41,7 @@ const JOB_RETENTION_MS = 10 * 60 * 1000;
 const RECORDS_FILE = "reviews.json";
 const RECORD_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const jobs = new Map<string, Job>();
+const repoLocks = new Map<string, Promise<unknown>>();
 let records: Map<string, ReviewRecord> | null = null;
 let writes: Promise<unknown> = Promise.resolve();
 
@@ -183,6 +186,7 @@ async function autoModeId(paseo: Paseo, provider: string): Promise<string | unde
 }
 
 async function updateWorkspace(directory: string, trackingRef: string, warnings: string[]): Promise<void> {
+  if (await gitOk(directory, ["merge-base", "--is-ancestor", trackingRef, "HEAD"])) return;
   if (await git(directory, ["status", "--porcelain"]).catch(() => "")) {
     warnings.push("The existing workspace has uncommitted changes, so it was not updated to the latest PR commit.");
     return;
@@ -207,10 +211,28 @@ async function prepareBranch(root: string, branch: string, trackingRef: string, 
   warnings.push(`Local branch ${branch} has commits that are not in the pull request; the review uses the local branch.`);
 }
 
-async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings: Preferences): Promise<void> {
-  const stored = await settings.read();
-  const prefs = stored.status === "ready" ? stored.values : preferences.schema.parse({});
+interface Prepared {
+  workspace: WorkspaceHandle;
+  reusedWorkspace: boolean;
+  previous: ReviewRecord | undefined;
+  previousWorkspaceLive: boolean;
+  branch: string;
+  reviewedSha: string;
+}
 
+async function withRepoLock<T>(repo: string, task: () => Promise<T>): Promise<T> {
+  const key = repo.toLowerCase();
+  const run = (repoLocks.get(key) ?? Promise.resolve()).then(task);
+  const tail = run.catch(() => undefined);
+  repoLocks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (repoLocks.get(key) === tail) repoLocks.delete(key);
+  }
+}
+
+async function prepareWorkspace(job: Job, target: ReviewTarget, paseo: Paseo, prefs: PreferenceValues): Promise<Prepared> {
   job.step = "Finding local checkout";
   const checkouts = await listCheckouts(paseo);
   let located = locate(checkouts, target.repo);
@@ -236,33 +258,57 @@ async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings:
   const previous = (await loadRecords()).get(job.key);
   const previousWorkspace = previous ? await liveWorkspace(paseo, previous.workspaceId) : null;
   const existing = previousWorkspace ?? (await findWorkspace(paseo, located, target, branch));
-  let workspace;
-  let reviewedSha: string;
   if (existing) {
     const directory = existing.workspaceDirectory ?? existing.projectRootPath;
     await updateWorkspace(directory, trackingRef, job.warnings);
-    workspace = paseo.workspaces.ref(existing.id);
-    reviewedSha = await git(directory, ["rev-parse", "HEAD"]);
+    const workspace = paseo.workspaces.ref(existing.id);
     await workspace.setMetadata({ [PR_METADATA_KEY]: prMetadata(target) }).catch(logMetadataError);
-  } else {
-    await prepareBranch(located.root, branch, trackingRef, job.warnings);
-    job.step = "Creating worktree";
-    workspace = await paseo.workspaces.create({
-      title: `Review #${target.number}: ${target.title}`.slice(0, 80),
-      source: { kind: "worktree", cwd: located.root, action: "checkout", refName: branch },
-      metadata: { [PR_METADATA_KEY]: prMetadata(target) },
-    });
-    reviewedSha = await git(located.root, ["rev-parse", `refs/heads/${branch}`]);
+    return {
+      workspace,
+      reusedWorkspace: true,
+      previous,
+      previousWorkspaceLive: !!previousWorkspace,
+      branch,
+      reviewedSha: await git(directory, ["rev-parse", "HEAD"]),
+    };
   }
+
+  await prepareBranch(located.root, branch, trackingRef, job.warnings);
+  job.step = "Creating worktree";
+  const workspace = await paseo.workspaces.create({
+    title: `Review #${target.number}: ${target.title}`.slice(0, 80),
+    source: { kind: "worktree", cwd: located.root, action: "checkout", refName: branch },
+    metadata: { [PR_METADATA_KEY]: prMetadata(target) },
+  });
+  return {
+    workspace,
+    reusedWorkspace: false,
+    previous,
+    previousWorkspaceLive: false,
+    branch,
+    reviewedSha: await git(located.root, ["rev-parse", `refs/heads/${branch}`]),
+  };
+}
+
+async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings: Preferences): Promise<void> {
+  const stored = await settings.read();
+  const prefs = stored.status === "ready" ? stored.values : preferences.schema.parse({});
+
+  if (repoLocks.has(target.repo.toLowerCase())) job.step = "Queued";
+  const { workspace, reusedWorkspace, previous, previousWorkspaceLive, branch, reviewedSha } = await withRepoLock(
+    target.repo,
+    () => prepareWorkspace(job, target, paseo, prefs),
+  );
   job.workspaceId = workspace.id;
 
-  const previousAgent = previous && previousWorkspace ? await liveAgent(paseo, previous.agentId) : null;
-  if (previous && previousAgent) {
+  const previousAgent = previous && previousWorkspaceLive ? await liveAgent(paseo, previous.agentId) : null;
+  if (previous && previousAgent && reviewedSha === previous.headSha) {
     job.agentId = previousAgent.id;
-    if (reviewedSha === previous.headSha) {
-      job.outcome = "unchanged";
-      return;
-    }
+    job.outcome = "unchanged";
+    return;
+  }
+  if (previous && previousAgent && !target.own) {
+    job.agentId = previousAgent.id;
     job.step = "Asking the review agent to re-review";
     await previousAgent.send(
       renderPrompt(prefs.followUpPrompt, target, branch, {
@@ -282,7 +328,7 @@ async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings:
       metadata: { [PR_METADATA_KEY]: prMetadata(target, reviewedSha) },
     });
     job.agentId = agent.id;
-    job.outcome = existing ? "existing_workspace" : "new_workspace";
+    job.outcome = reusedWorkspace ? "existing_workspace" : "new_workspace";
   }
 
   await saveRecord({

@@ -189,6 +189,7 @@ export const reviewTarget = z.object({
   headRefName: z.string(),
   baseRefName: z.string(),
   isCrossRepository: z.boolean(),
+  own: z.boolean().optional(),
 });
 
 export type ReviewTarget = z.infer<typeof reviewTarget>;

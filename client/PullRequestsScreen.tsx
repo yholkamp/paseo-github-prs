@@ -75,25 +75,37 @@ function badgesFor(pr: PullRequest, tab: Tab): BadgeSpec[] {
   return badges;
 }
 
-function ReviewButton({ pr, reviews, theme, styles }: { pr: PullRequest; reviews: Reviews; theme: PluginTheme; styles: Styles }) {
+function ReviewButton({
+  pr,
+  own,
+  reviews,
+  theme,
+  styles,
+}: {
+  pr: PullRequest;
+  own: boolean;
+  reviews: Reviews;
+  theme: PluginTheme;
+  styles: Styles;
+}) {
   const job = reviews.jobFor(pr);
   const record = reviews.recordFor(pr);
   const running = job?.state === "running";
   const upToDate = !!record && (!pr.headSha || record.headSha === pr.headSha);
-  const label = running ? `${job.step}…` : upToDate ? "Open review" : record ? "Re-review" : "Review";
+  const label = running ? `${job.step}…` : upToDate ? "Open review" : record ? (own ? "Review again" : "Re-review") : "Review";
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={
         upToDate
           ? `Open code review of pull request ${pr.number}`
-          : record
+          : record && !own
             ? `Re-review pull request ${pr.number} in the previous review session`
-            : `Start code review of pull request ${pr.number}`
+            : `Start code review of pull request ${pr.number} in the background`
       }
       accessibilityState={{ busy: running, disabled: running }}
       disabled={running}
-      onPress={() => (upToDate ? reviews.open(record) : reviews.start(pr))}
+      onPress={() => (upToDate ? reviews.open(record) : reviews.start(pr, own))}
       style={styles.smallButton}
     >
       <Icon
@@ -144,12 +156,8 @@ function PullRequestCard({
             <Badge key={badge.label} {...badge} theme={theme} styles={styles} />
           ))}
         </View>
-        {tab === "reviews" ? (
-          <>
-            <View style={styles.metaSpacer} />
-            <ReviewButton pr={pr} reviews={reviews} theme={theme} styles={styles} />
-          </>
-        ) : null}
+        <View style={styles.metaSpacer} />
+        <ReviewButton pr={pr} own={tab === "mine"} reviews={reviews} theme={theme} styles={styles} />
       </View>
     </Pressable>
   );

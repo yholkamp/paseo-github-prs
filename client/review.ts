@@ -28,7 +28,7 @@ type ReviewSession = Pick<ReviewJob, "agentId" | "workspaceId">;
 export interface Reviews {
   jobFor(pr: PullRequest): ReviewJob | undefined;
   recordFor(pr: PullRequest): ReviewRecord | undefined;
-  start(pr: PullRequest): void;
+  start(pr: PullRequest, own: boolean): void;
   open(session: ReviewSession): void;
 }
 
@@ -37,7 +37,7 @@ export function useReviews(navigation: PluginScreenProps["navigation"]): Reviews
   const queryClient = useQueryClient();
   const fetchJobs = useRpc(listReviewJobs);
   const startJob = useRpc(startReview);
-  const started = useRef(new Set<string>());
+  const started = useRef(new Map<string, PullRequest>());
 
   const jobs = useQuery({
     queryKey: REVIEW_JOBS_KEY,
@@ -46,7 +46,7 @@ export function useReviews(navigation: PluginScreenProps["navigation"]): Reviews
   });
 
   const start = useMutation({
-    mutationFn: (pr: PullRequest) =>
+    mutationFn: ({ pr, own }: { pr: PullRequest; own: boolean }) =>
       startJob({
         repo: pr.repo,
         number: pr.number,
@@ -55,13 +55,14 @@ export function useReviews(navigation: PluginScreenProps["navigation"]): Reviews
         headRefName: pr.headRefName,
         baseRefName: pr.baseRefName,
         isCrossRepository: pr.isCrossRepository,
+        own,
       }),
-    onSuccess({ jobId }) {
-      started.current.add(jobId);
+    onSuccess({ jobId }, { pr }) {
+      started.current.set(jobId, pr);
       void queryClient.invalidateQueries({ queryKey: REVIEW_JOBS_KEY });
     },
-    onError(error) {
-      toast.error(error.message);
+    onError(error, { pr }) {
+      toast.error(`Could not review #${pr.number}: ${error.message}`);
     },
   });
 
@@ -72,18 +73,19 @@ export function useReviews(navigation: PluginScreenProps["navigation"]): Reviews
 
   useEffect(() => {
     for (const job of jobs.data?.jobs ?? []) {
-      if (job.state === "running" || !started.current.delete(job.id)) continue;
+      const pr = job.state === "running" ? undefined : started.current.get(job.id);
+      if (!pr) continue;
+      started.current.delete(job.id);
       void queryClient.invalidateQueries({ queryKey: WORKSPACES_KEY });
       if (job.state === "failed") {
-        toast.error(`Review failed: ${job.error ?? "unknown error"}`);
+        toast.error(`Review of #${pr.number} failed: ${job.error ?? "unknown error"}`);
         continue;
       }
       const warning = job.warnings.length ? ` ${job.warnings.join(" ")}` : "";
-      toast.show(`${STARTED[job.outcome ?? "new_workspace"]}${warning}`, {
+      toast.show(`#${pr.number}: ${STARTED[job.outcome ?? "new_workspace"]}${warning}`, {
         variant: job.warnings.length ? "warning" : "success",
-        durationMs: job.warnings.length ? 6000 : 2200,
+        durationMs: job.warnings.length ? 6000 : 3000,
       });
-      open(job);
     }
   }, [jobs.data]);
 
@@ -104,7 +106,7 @@ export function useReviews(navigation: PluginScreenProps["navigation"]): Reviews
   return {
     jobFor: (pr) => byKey.get(reviewKey(pr.repo, pr.number)),
     recordFor: (pr) => records.get(reviewKey(pr.repo, pr.number)),
-    start: (pr) => start.mutate(pr),
+    start: (pr, own) => start.mutate({ pr, own }),
     open,
   };
 }
