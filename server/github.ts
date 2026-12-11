@@ -99,12 +99,10 @@ interface GraphQLResponse<T> {
   errors?: GraphQLError[];
 }
 
-const CHECKS_HINT =
-  "Needs Commit statuses: read. Fine-grained tokens have no Checks permission, so check runs may need a classic token with the repo scope.";
-
 const PERMISSION_HINTS: Record<string, string> = {
-  statusCheckRollup: CHECKS_HINT,
-  contexts: CHECKS_HINT,
+  statusCheckRollup: "Needs Commit statuses: read.",
+  contexts:
+    "Check runs such as GitHub Actions need the Checks permission, which fine-grained tokens cannot have. The overall CI state is still shown, but failing check names need a classic token with the repo scope.",
   commits: "Needs Contents: read.",
   mergeable: "Needs Contents: read.",
   reviews: "Needs Pull requests: read.",
