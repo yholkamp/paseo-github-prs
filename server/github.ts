@@ -219,6 +219,15 @@ async function graphql<T>(
   return { data: payload.data, warnings };
 }
 
+export async function ownerExists(token: string, login: string): Promise<boolean> {
+  const { data } = await graphql<{ repositoryOwner: { login: string } | null }>(
+    token,
+    "query($login: String!) { repositoryOwner(login: $login) { login } }",
+    { login },
+  );
+  return !!data.repositoryOwner;
+}
+
 export async function fetchViewer(token: string): Promise<{ login: string; warnings: string[] }> {
   const { data, warnings } = await graphql<{ viewer: { login: string } }>(token, "query { viewer { login } }");
   return { login: data.viewer.login, warnings };

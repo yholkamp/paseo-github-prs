@@ -1,15 +1,14 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { readOwnerFilter, saveOwnerFilter } from "./server/filter";
-import { fetchViewer } from "./server/github";
+import { fetchViewer, ownerExists } from "./server/github";
 import { loadMentions, markMentionsDone } from "./server/mentions";
 import { loadMerged } from "./server/merged";
 import { startNightlyReviews, stopNightlyReviews } from "./server/nightly";
 import { authStatus, loadOverview } from "./server/overview";
 import { currentReviewJobs, currentReviewRecords, startReviewJob } from "./server/review";
-import { deleteStoredToken, storeToken } from "./server/token";
+import { normalizeOwner, removeStoredToken, storeToken } from "./server/token";
 import { listWorkspacePullRequests as loadWorkspacePullRequests } from "./server/workspaces";
 import {
-  clearToken,
   getAuthStatus,
   getMentions,
   getMerged,
@@ -17,6 +16,7 @@ import {
   getOwnerFilter,
   listReviewJobs,
   listWorkspacePullRequests,
+  removeToken,
   saveToken,
   setMentionsDone,
   setOwnerFilter,
@@ -39,13 +39,17 @@ export default function contribute(server: PluginServerContext) {
     workspaces: await loadWorkspacePullRequests(paseo),
   }));
   server.handle(getAuthStatus, () => authStatus());
-  server.handle(saveToken, async ({ token }) => {
+  server.handle(saveToken, async ({ token, owner }) => {
+    const scope = normalizeOwner(owner);
     await fetchViewer(token.trim());
-    await storeToken(token);
+    if (scope && !(await ownerExists(token.trim(), scope))) {
+      throw new Error(`GitHub has no user or organization named ${scope}.`);
+    }
+    await storeToken(token, scope);
     return authStatus();
   });
-  server.handle(clearToken, async () => {
-    await deleteStoredToken();
+  server.handle(removeToken, async ({ id }) => {
+    await removeStoredToken(id);
     return authStatus();
   });
 

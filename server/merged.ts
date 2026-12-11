@@ -3,7 +3,7 @@ import type { Merged, MergedPullRequest, MergedSection } from "../shared/rpc";
 import { preferences } from "../shared/settings";
 import { cacheKey, SharedCache } from "./cache";
 import { branchesContaining, GitHubError, type RawMergedPullRequest, searchMergedPullRequests } from "./github";
-import { resolveToken } from "./token";
+import { acrossTokens, joinedLogin, requireTokens, scopedQuery, type TokenScope, uniqueById } from "./token";
 
 type Preferences = PluginSettings<typeof preferences.schema>;
 type Values = ReturnType<typeof preferences.schema.parse>;
@@ -37,29 +37,31 @@ function sectionFor(staging: Environment, production: Environment, failed: boole
 }
 
 export async function loadMerged(settings: Preferences, allowStale: boolean): Promise<Merged> {
-  const resolved = await resolveToken();
-  if (!resolved) {
-    throw new Error("No GitHub token configured. Add one under Settings → Plugins → GitHub PRs.");
-  }
+  const tokens = await requireTokens();
   const stored = await settings.read();
   const prefs = stored.status === "ready" ? stored.values : preferences.schema.parse({});
   const { value, stale } = await cache.get(
-    cacheKey(resolved.token, prefs),
-    () => fetchMerged(resolved.token, prefs),
+    cacheKey(tokens.map(({ owner, token }) => [owner, token]), prefs),
+    async () => {
+      const { results, warnings } = await acrossTokens(tokens, (scope) => fetchMerged(scope, prefs));
+      const prs = uniqueById(results.flatMap((result) => result.prs));
+      prs.sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
+      return { login: joinedLogin(results), prs, warnings, fetchedAt: new Date().toISOString() };
+    },
     allowStale,
   );
   return { ...value, stale };
 }
 
-async function fetchMerged(token: string, prefs: Values): Promise<Omit<Merged, "stale">> {
+async function fetchMerged(scope: TokenScope, prefs: Values): Promise<Omit<Merged, "stale">> {
   const stagingBranches = branchList(prefs.stagingBranches);
   const productionBranches = branchList(prefs.productionBranches);
   const environmentBranches = new Set([...stagingBranches, ...productionBranches].map((branch) => branch.toLowerCase()));
   const day = new Date(Date.now() - prefs.mergedDays * DAY_MS).toISOString().slice(0, 10);
 
   const search = await searchMergedPullRequests(
-    token,
-    `is:pr is:merged author:@me archived:false merged:>=${day} sort:updated-desc`,
+    scope.token,
+    scopedQuery(`is:pr is:merged author:@me archived:false merged:>=${day} sort:updated-desc`, scope),
   );
   const warnings = [...search.warnings];
   const prs = search.prs.filter((pr) => !environmentBranches.has(pr.headRefName.toLowerCase()));
@@ -78,7 +80,7 @@ async function fetchMerged(token: string, prefs: Values): Promise<Omit<Merged, "
     let failed = false;
     if (branches.length > 0 && oids.length > 0) {
       try {
-        const result = await branchesContaining(token, repo, branches, oids);
+        const result = await branchesContaining(scope.token, repo, branches, oids);
         contains = result.contains;
         warnings.push(...result.warnings);
       } catch (error) {
@@ -111,6 +113,5 @@ async function fetchMerged(token: string, prefs: Values): Promise<Omit<Merged, "
     await Promise.all(repos.slice(index, index + REPO_CONCURRENCY).map(check));
   }
 
-  results.sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
   return { login: search.login, prs: results, warnings: [...new Set(warnings)], fetchedAt: new Date().toISOString() };
 }

@@ -13,7 +13,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Text } from "react-native";
-import { type AuthStatus, clearToken, getAuthStatus, saveToken } from "../shared/rpc";
+import { type AuthStatus, getAuthStatus, removeToken, saveToken, type TokenStatus } from "../shared/rpc";
 import {
   DEFAULT_FOLLOW_UP_PROMPT,
   DEFAULT_PRODUCTION_BRANCHES,
@@ -75,21 +75,48 @@ function branchNames(text: string): string[] {
     .filter(Boolean);
 }
 
-function describeAuth(status: AuthStatus | undefined): { text: string; error: string | null } {
-  if (!status) return { text: "Checking…", error: null };
-  if (status.source === "none") return { text: "No token found", error: null };
-  if (status.login) return { text: `Signed in as @${status.login} via ${SOURCE_LABELS[status.source]}`, error: null };
-  return { text: `Token from ${SOURCE_LABELS[status.source]} failed`, error: status.error };
+function describeSource(status: AuthStatus | undefined): string {
+  if (!status) return "Checking…";
+  if (status.source === "none") return "No token found";
+  return `Using ${SOURCE_LABELS[status.source]}`;
+}
+
+function TokenRow({
+  entry,
+  removable,
+  removing,
+  onRemove,
+}: {
+  entry: TokenStatus;
+  removable: boolean;
+  removing: boolean;
+  onRemove(): void;
+}) {
+  const label = entry.owner ?? "Other owners";
+  const hint = entry.login ? `Signed in as @${entry.login}` : "Token failed";
+  if (!removable) return <SettingsRow label={label} hint={hint} error={entry.error} />;
+  return (
+    <SettingsAction
+      label={label}
+      hint={hint}
+      error={entry.error}
+      actionLabel="Remove"
+      disabled={removing}
+      onPress={onRemove}
+    />
+  );
 }
 
 function TokenSettings() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const tokenInput = useRef<SettingsInputHandle>(null);
+  const ownerInput = useRef<SettingsInputHandle>(null);
   const [token, setToken] = useState("");
+  const [owner, setOwner] = useState("");
   const fetchStatus = useRpc(getAuthStatus);
   const saveTokenRpc = useRpc(saveToken);
-  const clearTokenRpc = useRpc(clearToken);
+  const removeTokenRpc = useRpc(removeToken);
   const status = useQuery({ queryKey: AUTH_KEY, queryFn: () => fetchStatus({}) });
 
   const onChanged = (next: AuthStatus) => {
@@ -103,15 +130,17 @@ function TokenSettings() {
     onSuccess(next) {
       onChanged(next);
       tokenInput.current?.replaceText("");
+      ownerInput.current?.replaceText("");
       setToken("");
-      toast.show(next.login ? `Connected as @${next.login}` : "Token saved", { variant: "success" });
+      setOwner("");
+      toast.show("Token saved", { variant: "success" });
     },
     onError(error) {
       toast.error(error.message);
     },
   });
-  const clear = useMutation({
-    mutationFn: clearTokenRpc,
+  const remove = useMutation({
+    mutationFn: removeTokenRpc,
     onSuccess(next) {
       onChanged(next);
       toast.show("Saved token removed");
@@ -121,34 +150,49 @@ function TokenSettings() {
     },
   });
 
-  const auth = describeAuth(status.data);
+  const saved = status.data?.source === "saved";
   return (
-    <SettingsSection title="GitHub account">
+    <SettingsSection title="GitHub tokens">
       <SettingsCard>
-        <SettingsRow label="Status" hint={auth.text} error={auth.error ?? status.error?.message ?? null} />
+        <SettingsRow label="Status" hint={describeSource(status.data)} error={status.error?.message ?? null} />
+        {status.data?.tokens.map((entry) => (
+          <TokenRow
+            key={entry.id}
+            entry={entry}
+            removable={saved}
+            removing={remove.isPending}
+            onRemove={() => remove.mutate({ id: entry.id })}
+          />
+        ))}
+        {saved && status.data?.tokens.length === 1 ? (
+          <SettingsRow
+            label="Fallback"
+            hint="Removing the last saved token falls back to GITHUB_TOKEN, GH_TOKEN or the GitHub CLI login on the daemon."
+          />
+        ) : null}
+      </SettingsCard>
+      <SettingsCard>
+        <SettingsInput
+          ref={ownerInput}
+          label="Organization or user"
+          hint="The owner this token is limited to, as with fine-grained tokens. Only that owner's repositories are searched with it. Leave empty for a token that searches every other owner."
+          placeholder="my-org"
+          onChangeText={setOwner}
+        />
         <SettingsInput
           ref={tokenInput}
           label="Personal access token"
-          hint="Stored on the daemon machine in ~/.config/paseo-github-prs/token and never sent to clients. Needs read access to pull requests, commit statuses and checks; authorize it for SSO if your organization requires it."
-          placeholder="ghp_… or github_pat_…"
+          hint="Stored on the daemon machine in ~/.config/paseo-github-prs/tokens.json and never sent to clients. Needs read access to pull requests, contents and commit statuses; authorize it for SSO if your organization requires it. Saving a token for an owner that already has one replaces it."
+          placeholder="github_pat_… or ghp_…"
           secureTextEntry
           onChangeText={setToken}
         />
         <SettingsAction
-          label="Save token"
+          label="Add token"
           actionLabel={save.isPending ? "Checking…" : "Save"}
           disabled={!token.trim() || save.isPending}
-          onPress={() => save.mutate({ token: token.trim() })}
+          onPress={() => save.mutate({ token: token.trim(), owner: owner.trim() || undefined })}
         />
-        {status.data?.source === "saved" ? (
-          <SettingsAction
-            label="Remove saved token"
-            hint="Falls back to GITHUB_TOKEN, GH_TOKEN or the GitHub CLI login on the daemon."
-            actionLabel="Remove"
-            disabled={clear.isPending}
-            onPress={() => clear.mutate({})}
-          />
-        ) : null}
       </SettingsCard>
     </SettingsSection>
   );

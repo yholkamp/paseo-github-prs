@@ -3,10 +3,18 @@ import { z } from "zod";
 
 export const tokenSource = z.enum(["saved", "env", "gh", "none"]);
 
-export const authStatus = z.object({
-  source: tokenSource,
+export const tokenStatus = z.object({
+  id: z.string(),
+  owner: z.string().nullable(),
   login: z.string().nullable(),
   error: z.string().nullable(),
+});
+
+export type TokenStatus = z.infer<typeof tokenStatus>;
+
+export const authStatus = z.object({
+  source: tokenSource,
+  tokens: z.array(tokenStatus),
 });
 
 export type AuthStatus = z.infer<typeof authStatus>;
@@ -237,13 +245,13 @@ export const getAuthStatus = defineRpc({
 
 export const saveToken = defineRpc({
   name: "github.auth.save",
-  input: z.object({ token: z.string().min(1) }),
+  input: z.object({ token: z.string().min(1), owner: z.string().optional() }),
   output: authStatus,
 });
 
-export const clearToken = defineRpc({
-  name: "github.auth.clear",
-  input: z.object({}),
+export const removeToken = defineRpc({
+  name: "github.auth.remove",
+  input: z.object({ id: z.string() }),
   output: authStatus,
 });
 

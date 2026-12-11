@@ -5,7 +5,7 @@ import { cacheKey, SharedCache } from "./cache";
 import { normalizeLogin, stripNoise } from "./classify";
 import { type RawAuthor, type RawMentionTarget, searchMentions } from "./github";
 import { readConfigFile, writeConfigFile } from "./storage";
-import { resolveToken } from "./token";
+import { acrossTokens, joinedLogin, requireTokens, scopedQuery, type TokenScope, uniqueById } from "./token";
 
 type Preferences = PluginSettings<typeof preferences.schema>;
 
@@ -146,14 +146,20 @@ export function markMentionsDone(ids: string[], done: boolean): Promise<{ ok: bo
 }
 
 export async function loadMentions(settings: Preferences, allowStale: boolean): Promise<Mentions> {
-  const resolved = await resolveToken();
-  if (!resolved) {
-    throw new Error("No GitHub token configured. Add one under Settings → Plugins → GitHub PRs.");
-  }
+  const tokens = await requireTokens();
   const stored = await settings.read();
   const prefs = stored.status === "ready" ? stored.values : preferences.schema.parse({});
   const [{ value, stale }, done] = await Promise.all([
-    cache.get(cacheKey(resolved.token, prefs), () => fetchMentions(resolved.token, prefs), allowStale),
+    cache.get(
+      cacheKey(tokens.map(({ owner, token }) => [owner, token]), prefs),
+      async () => {
+        const { results, warnings } = await acrossTokens(tokens, (scope) => fetchMentions(scope, prefs));
+        const mentions = uniqueById(results.flatMap((result) => result.mentions));
+        mentions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return { login: joinedLogin(results), mentions, warnings, fetchedAt: new Date().toISOString() };
+      },
+      allowStale,
+    ),
     readDone(),
   ]);
   const mentions: Mention[] = value.mentions.map((found) => ({
@@ -163,15 +169,14 @@ export async function loadMentions(settings: Preferences, allowStale: boolean): 
   return { ...value, mentions, stale };
 }
 
-async function fetchMentions(token: string, prefs: ReturnType<typeof preferences.schema.parse>): Promise<Fetched> {
+async function fetchMentions(scope: TokenScope, prefs: ReturnType<typeof preferences.schema.parse>): Promise<Fetched> {
   const since = new Date(Date.now() - prefs.mentionDays * 24 * 60 * 60 * 1000);
   const day = since.toISOString().slice(0, 10);
   const query = `mentions:@me archived:false updated:>=${day}${prefs.mentionsIncludeClosed ? "" : " is:open"} sort:updated-desc`;
 
-  const { login, targets, warnings } = await searchMentions(token, query);
+  const { login, targets, warnings } = await searchMentions(scope.token, scopedQuery(query, scope));
   const rules = { viewer: login, since: since.toISOString(), hideBots: prefs.mentionsHideBots };
   const mentions = targets.flatMap((target) => findMentions(target, rules));
-  mentions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return { login, mentions, warnings, fetchedAt: new Date().toISOString() };
 }

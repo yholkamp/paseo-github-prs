@@ -4,7 +4,15 @@ import { DEFAULT_READY_PATTERN, isValidPattern, preferences } from "../shared/se
 import { cacheKey, SharedCache } from "./cache";
 import { describe, mySection, normalizeLogin, reviewSection } from "./classify";
 import { fetchViewer, searchPullRequests } from "./github";
-import { resolveToken } from "./token";
+import {
+  acrossTokens,
+  joinedLogin,
+  requireTokens,
+  resolveTokens,
+  scopedQuery,
+  type TokenScope,
+  uniqueById,
+} from "./token";
 
 type Preferences = PluginSettings<typeof preferences.schema>;
 type Values = ReturnType<typeof preferences.schema.parse>;
@@ -23,32 +31,49 @@ function byReadyAt(a: PullRequest, b: PullRequest): number {
 }
 
 export async function authStatus(): Promise<AuthStatus> {
-  const resolved = await resolveToken();
-  if (!resolved) return { source: "none", login: null, error: null };
-  try {
-    const { login, warnings } = await fetchViewer(resolved.token);
-    return { source: resolved.source, login, error: warnings.length ? warnings.join(" ") : null };
-  } catch (error) {
-    return { source: resolved.source, login: null, error: String((error as Error).message ?? error) };
-  }
+  const resolved = await resolveTokens();
+  const tokens = await Promise.all(
+    resolved.map(async ({ id, owner, token }) => {
+      try {
+        const { login, warnings } = await fetchViewer(token);
+        return { id, owner, login, error: warnings.length ? warnings.join(" ") : null };
+      } catch (error) {
+        return { id, owner, login: null, error: String((error as Error).message ?? error) };
+      }
+    }),
+  );
+  return { source: resolved[0]?.source ?? "none", tokens };
 }
 
 export async function loadOverview(settings: Preferences, allowStale: boolean): Promise<Overview> {
-  const resolved = await resolveToken();
-  if (!resolved) {
-    throw new Error("No GitHub token configured. Add one under Settings → Plugins → GitHub PRs.");
-  }
+  const tokens = await requireTokens();
   const stored = await settings.read();
   const prefs = stored.status === "ready" ? stored.values : preferences.schema.parse({});
   const { value, stale } = await cache.get(
-    cacheKey(resolved.token, prefs),
-    () => fetchOverview(resolved.token, prefs),
+    cacheKey(tokens.map(({ owner, token }) => [owner, token]), prefs),
+    async () => {
+      const { results, warnings } = await acrossTokens(tokens, (scope) => fetchOverview(scope, prefs));
+      return {
+        login: joinedLogin(results),
+        mine: sortSections(uniqueById(results.flatMap((result) => result.mine))),
+        reviews: sortSections(uniqueById(results.flatMap((result) => result.reviews))),
+        warnings,
+        fetchedAt: new Date().toISOString(),
+      };
+    },
     allowStale,
   );
   return { ...value, stale };
 }
 
-async function fetchOverview(token: string, prefs: Values): Promise<Omit<Overview, "stale">> {
+function sortSections(prs: PullRequest[]): PullRequest[] {
+  return prs.sort((a, b) => {
+    if (a.section !== b.section) return a.section.localeCompare(b.section);
+    return a.section === "ready" || a.section === "review" ? byReadyAt(a, b) : byUpdated(a, b);
+  });
+}
+
+async function fetchOverview(scope: TokenScope, prefs: Values): Promise<Omit<Overview, "stale">> {
   const reviewQueries = [...new Set(prefs.reviewQueries.map((query) => query.trim()).filter(Boolean))];
   const reviewFilters = [
     prefs.hideDependabot ? "-author:app/dependabot" : null,
@@ -56,10 +81,12 @@ async function fetchOverview(token: string, prefs: Values): Promise<Omit<Overvie
       ? `updated:>=${new Date(Date.now() - prefs.reviewActivityWeeks * WEEK_MS).toISOString().slice(0, 10)}`
       : null,
   ].filter(Boolean);
-  const { login, results, warnings } = await searchPullRequests(token, [
-    `${BASE_QUERY} author:@me`,
-    ...reviewQueries.map((query) => [BASE_QUERY, ...reviewFilters, query].join(" ")),
-  ]);
+  const { login, results, warnings } = await searchPullRequests(
+    scope.token,
+    [`${BASE_QUERY} author:@me`, ...reviewQueries.map((query) => [BASE_QUERY, ...reviewFilters, query].join(" "))].map(
+      (query) => scopedQuery(query, scope),
+    ),
+  );
 
   const rules = {
     viewer: login,
@@ -86,16 +113,10 @@ async function fetchOverview(token: string, prefs: Values): Promise<Omit<Overvie
     reviews.push({ ...pr, section: reviewSection(pr, prefs.skipOthersReviewing) });
   }
 
-  const sort = (prs: PullRequest[]) =>
-    prs.sort((a, b) => {
-      if (a.section !== b.section) return a.section.localeCompare(b.section);
-      return a.section === "ready" || a.section === "review" ? byReadyAt(a, b) : byUpdated(a, b);
-    });
-
   return {
     login,
-    mine: sort(mine),
-    reviews: sort(reviews),
+    mine,
+    reviews,
     warnings,
     fetchedAt: new Date().toISOString(),
   };
