@@ -15,6 +15,7 @@ import { useRef, useState } from "react";
 import { Text } from "react-native";
 import { type AuthStatus, getAuthStatus, removeToken, saveToken, type TokenStatus } from "../shared/rpc";
 import {
+  DEFAULT_COMMENTS_PROMPT,
   DEFAULT_FOLLOW_UP_PROMPT,
   DEFAULT_PRODUCTION_BRANCHES,
   DEFAULT_READY_PATTERN,
@@ -369,6 +370,13 @@ function PreferencesForm({
             initialValue={values.followUpPrompt}
             placeholder={DEFAULT_FOLLOW_UP_PROMPT}
             onChangeText={(text) => setDraft({ ...draft, followUpPrompt: text.trim() ? text : DEFAULT_FOLLOW_UP_PROMPT })}
+          />
+          <SettingsInput
+            label="Address comments prompt"
+            hint="Sent to the agent that handles new reviewer comments on your own pull requests. {comments} is replaced by the comments and review threads; the other placeholders are the same as for the review prompt."
+            initialValue={values.commentsPrompt}
+            placeholder={DEFAULT_COMMENTS_PROMPT}
+            onChangeText={(text) => setDraft({ ...draft, commentsPrompt: text.trim() ? text : DEFAULT_COMMENTS_PROMPT })}
           />
           <SettingsInput
             label="Clone folder"

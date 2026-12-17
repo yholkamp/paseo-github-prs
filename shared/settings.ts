@@ -14,6 +14,10 @@ const V1_FOLLOW_UP_PROMPT =
 export const DEFAULT_REVIEW_PROMPT = `${V1_REVIEW_PROMPT} ${REVIEW_GROUPING}`;
 export const DEFAULT_FOLLOW_UP_PROMPT = `${V1_FOLLOW_UP_PROMPT} ${REVIEW_GROUPING}`;
 
+export const DEFAULT_COMMENTS_PROMPT = `Reviewers left comments on pull request #{number} ({url}), branch {branch}. The workspace is on the branch. For each comment below, decide whether it is valid and still applies to the current code, then fix the valid ones in this workspace. Do not commit or push. When you are done, end your reply with every comment listed as Fixed, Not fixed (with the reason) or Needs discussion, each with its link and a short reply I can post on GitHub.
+
+{comments}`;
+
 export const NIGHTLY_REVIEW_TITLE = "GitHub PRs nightly review";
 
 export const DEFAULT_REVIEW_QUERIES = ["review-requested:@me", "reviewed-by:@me"];
@@ -49,6 +53,7 @@ export const preferences = defineSettings({
     reviewProvider: z.string().default(DEFAULT_REVIEW_PROVIDER),
     reviewPrompt: z.string().default(DEFAULT_REVIEW_PROMPT),
     followUpPrompt: z.string().default(DEFAULT_FOLLOW_UP_PROMPT),
+    commentsPrompt: z.string().default(DEFAULT_COMMENTS_PROMPT),
     cloneDirectory: z.string().default(""),
     nightlyStaggerMinutes: z.number().int().min(1).max(60).default(10),
     mergedDays: z.number().int().min(1).max(90).default(14),

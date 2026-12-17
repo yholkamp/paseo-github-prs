@@ -45,6 +45,14 @@ export async function requireTokens(): Promise<ResolvedToken[]> {
   return tokens;
 }
 
+export async function tokenForRepo(repo: string): Promise<string> {
+  const tokens = await requireTokens();
+  const owner = repo.slice(0, repo.indexOf("/"));
+  const match = tokens.find((entry) => sameOwner(entry.owner, owner)) ?? tokens.find((entry) => !entry.owner);
+  if (!match) throw new Error(`None of the saved GitHub tokens is for ${owner}. Add one under Settings → Plugins → GitHub PRs.`);
+  return match.token;
+}
+
 export function normalizeOwner(owner: string | null | undefined): string | null {
   const trimmed = owner
     ?.trim()

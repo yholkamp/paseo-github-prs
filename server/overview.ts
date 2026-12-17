@@ -2,7 +2,7 @@ import type { PluginSettings } from "@getpaseo/plugin/server";
 import type { AuthStatus, Overview, PullRequest } from "../shared/rpc";
 import { DEFAULT_READY_PATTERN, isValidPattern, preferences } from "../shared/settings";
 import { cacheKey, SharedCache } from "./cache";
-import { describe, mySection, normalizeLogin, reviewSection } from "./classify";
+import { describe, mySection, normalizeLogin, type ReviewRules, reviewSection } from "./classify";
 import { fetchViewer, searchPullRequests } from "./github";
 import {
   acrossTokens,
@@ -73,6 +73,15 @@ function sortSections(prs: PullRequest[]): PullRequest[] {
   });
 }
 
+export function reviewRules(prefs: Values, login: string): ReviewRules {
+  return {
+    viewer: login,
+    readyPattern: new RegExp(isValidPattern(prefs.readyPattern) ? prefs.readyPattern : DEFAULT_READY_PATTERN, "i"),
+    botLogins: new Set(prefs.reviewBotLogins.map(normalizeLogin).filter(Boolean)),
+    botActivityResetsReady: prefs.botActivityResetsReady,
+  };
+}
+
 async function fetchOverview(scope: TokenScope, prefs: Values): Promise<Omit<Overview, "stale">> {
   const reviewQueries = [...new Set(prefs.reviewQueries.map((query) => query.trim()).filter(Boolean))];
   const reviewFilters = [
@@ -88,15 +97,7 @@ async function fetchOverview(scope: TokenScope, prefs: Values): Promise<Omit<Ove
     ),
   );
 
-  const rules = {
-    viewer: login,
-    readyPattern: new RegExp(
-      isValidPattern(prefs.readyPattern) ? prefs.readyPattern : DEFAULT_READY_PATTERN,
-      "i",
-    ),
-    botLogins: new Set(prefs.reviewBotLogins.map(normalizeLogin).filter(Boolean)),
-    botActivityResetsReady: prefs.botActivityResetsReady,
-  };
+  const rules = reviewRules(prefs, login);
 
   const [authored = [], ...requested] = results;
   const mine = authored.map((raw) => {

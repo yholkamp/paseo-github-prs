@@ -498,3 +498,67 @@ export async function branchesContaining(
   }
   return { contains, warnings };
 }
+
+export interface RawFeedbackComment {
+  url: string;
+  body: string;
+  createdAt: string;
+  author: RawActor | null;
+}
+
+export interface RawFeedbackReview extends RawFeedbackComment {
+  state: RawReview["state"];
+  submittedAt: string | null;
+}
+
+export interface RawFeedbackThread {
+  isResolved: boolean;
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+  originalLine: number | null;
+  comments: { nodes: Array<RawFeedbackComment | null> };
+}
+
+export interface RawPullRequestFeedback {
+  headRefOid: string;
+  commits: { nodes: Array<{ commit: { committedDate: string } } | null> };
+  comments: { nodes: Array<RawFeedbackComment | null> };
+  reviews: { nodes: Array<RawFeedbackReview | null> };
+  reviewThreads: { nodes: Array<RawFeedbackThread | null> };
+}
+
+export async function fetchPullRequestFeedback(
+  token: string,
+  repo: string,
+  number: number,
+): Promise<{ login: string; pr: RawPullRequestFeedback }> {
+  const [owner, name] = repo.split("/");
+  const { data } = await graphql<{
+    viewer: { login: string };
+    repository: { pullRequest: RawPullRequestFeedback | null } | null;
+  }>(
+    token,
+    `query($owner: String!, $name: String!, $number: Int!) {
+      viewer { login }
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          headRefOid
+          commits(last: 1) { nodes { commit { committedDate } } }
+          comments(last: 100) { nodes { url body createdAt author { __typename login } } }
+          reviews(last: 50) { nodes { url body state createdAt submittedAt author { __typename login } } }
+          reviewThreads(last: 50) {
+            nodes {
+              isResolved isOutdated path line originalLine
+              comments(last: 30) { nodes { url body createdAt author { __typename login } } }
+            }
+          }
+        }
+      }
+    }`,
+    { owner, name, number },
+  );
+  const pr = data.repository?.pullRequest;
+  if (!pr) throw new GitHubError(`Pull request ${repo}#${number} was not found or the token cannot read it.`);
+  return { login: data.viewer.login, pr };
+}

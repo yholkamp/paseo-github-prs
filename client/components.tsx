@@ -93,6 +93,7 @@ export function useStyles(theme: PluginTheme, compact: boolean) {
         borderRadius: 6,
         backgroundColor: theme.colors.surface2,
       },
+      actions: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6 },
       smallButtonText: { color: theme.colors.foreground, fontSize: 12 },
       empty: { color: theme.colors.foregroundMuted, paddingVertical: 24, textAlign: "center" as const },
       notice: {

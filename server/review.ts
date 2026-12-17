@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
+  commentsKey,
   PR_METADATA_KEY,
   type PrMetadata,
   type ReviewJob,
@@ -15,6 +16,7 @@ import {
   type ReviewTarget,
 } from "../shared/rpc";
 import { preferences } from "../shared/settings";
+import { loadPullRequestFeedback } from "./comments";
 import { type GitHubRemote, git, githubRemotes, gitOk, parseGitHubRepo } from "./git";
 import { readConfigFile, writeConfigFile } from "./storage";
 import { listGitWorkspaces, type Paseo, type Workspace } from "./workspaces";
@@ -232,7 +234,13 @@ async function withRepoLock<T>(repo: string, task: () => Promise<T>): Promise<T>
   }
 }
 
-async function prepareWorkspace(job: Job, target: ReviewTarget, paseo: Paseo, prefs: PreferenceValues): Promise<Prepared> {
+async function prepareWorkspace(
+  job: Job,
+  target: ReviewTarget,
+  paseo: Paseo,
+  prefs: PreferenceValues,
+  title: string,
+): Promise<Prepared> {
   job.step = "Finding local checkout";
   const checkouts = await listCheckouts(paseo);
   let located = locate(checkouts, target.repo);
@@ -276,7 +284,7 @@ async function prepareWorkspace(job: Job, target: ReviewTarget, paseo: Paseo, pr
   await prepareBranch(located.root, branch, trackingRef, job.warnings);
   job.step = "Creating worktree";
   const workspace = await paseo.workspaces.create({
-    title: `Review #${target.number}: ${target.title}`.slice(0, 80),
+    title: title.slice(0, 80),
     source: { kind: "worktree", cwd: located.root, action: "checkout", refName: branch },
     metadata: { [PR_METADATA_KEY]: prMetadata(target) },
   });
@@ -290,14 +298,71 @@ async function prepareWorkspace(job: Job, target: ReviewTarget, paseo: Paseo, pr
   };
 }
 
+async function startAgent(
+  workspace: WorkspaceHandle,
+  target: ReviewTarget,
+  paseo: Paseo,
+  prefs: PreferenceValues,
+  title: string,
+  prompt: string,
+  headSha: string,
+) {
+  const modeId = await autoModeId(paseo, prefs.reviewProvider);
+  return workspace.agents.create({
+    config: { provider: prefs.reviewProvider, ...(modeId ? { modeId } : {}) },
+    title,
+    prompt,
+    metadata: { [PR_METADATA_KEY]: prMetadata(target, headSha) },
+  });
+}
+
+async function runAddressComments(job: Job, target: ReviewTarget, paseo: Paseo, prefs: PreferenceValues): Promise<void> {
+  job.step = "Loading comments";
+  const feedback = await loadPullRequestFeedback(target.repo, target.number, prefs);
+  if (feedback.count === 0) {
+    job.outcome = "no_comments";
+    return;
+  }
+
+  if (repoLocks.has(target.repo.toLowerCase())) job.step = "Queued";
+  const { workspace, reusedWorkspace, branch, reviewedSha } = await withRepoLock(target.repo, () =>
+    prepareWorkspace(job, target, paseo, prefs, `Comments #${target.number}: ${target.title}`),
+  );
+  job.workspaceId = workspace.id;
+
+  job.step = "Starting agent";
+  const template = prefs.commentsPrompt.includes("{comments}")
+    ? prefs.commentsPrompt
+    : `${prefs.commentsPrompt}\n\n{comments}`;
+  const agent = await startAgent(
+    workspace,
+    target,
+    paseo,
+    prefs,
+    `Address comments #${target.number}`,
+    renderPrompt(template, target, branch, { comments: feedback.markdown }),
+    reviewedSha,
+  );
+  job.agentId = agent.id;
+  job.outcome = reusedWorkspace ? "existing_workspace" : "new_workspace";
+  await saveRecord({
+    key: job.key,
+    workspaceId: workspace.id,
+    agentId: agent.id,
+    headSha: reviewedSha,
+    reviewedAt: new Date().toISOString(),
+  });
+}
+
 async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings: Preferences): Promise<void> {
   const stored = await settings.read();
   const prefs = stored.status === "ready" ? stored.values : preferences.schema.parse({});
+  if (job.kind === "comments") return runAddressComments(job, target, paseo, prefs);
 
   if (repoLocks.has(target.repo.toLowerCase())) job.step = "Queued";
   const { workspace, reusedWorkspace, previous, previousWorkspaceLive, branch, reviewedSha } = await withRepoLock(
     target.repo,
-    () => prepareWorkspace(job, target, paseo, prefs),
+    () => prepareWorkspace(job, target, paseo, prefs, `Review #${target.number}: ${target.title}`),
   );
   job.workspaceId = workspace.id;
 
@@ -320,13 +385,15 @@ async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings:
     await previousAgent.setMetadata({ [PR_METADATA_KEY]: prMetadata(target, reviewedSha) }).catch(logMetadataError);
   } else {
     job.step = "Starting review agent";
-    const modeId = await autoModeId(paseo, prefs.reviewProvider);
-    const agent = await workspace.agents.create({
-      config: { provider: prefs.reviewProvider, ...(modeId ? { modeId } : {}) },
-      title: `Code review #${target.number}`,
-      prompt: renderPrompt(prefs.reviewPrompt, target, branch),
-      metadata: { [PR_METADATA_KEY]: prMetadata(target, reviewedSha) },
-    });
+    const agent = await startAgent(
+      workspace,
+      target,
+      paseo,
+      prefs,
+      `Code review #${target.number}`,
+      renderPrompt(prefs.reviewPrompt, target, branch),
+      reviewedSha,
+    );
     job.agentId = agent.id;
     job.outcome = reusedWorkspace ? "existing_workspace" : "new_workspace";
   }
@@ -353,13 +420,15 @@ export function currentReviewJobs(): ReviewJob[] {
 }
 
 export function startReviewJob(target: ReviewTarget, paseo: Paseo, settings: Preferences): { jobId: string } {
-  const key = reviewKey(target.repo, target.number);
+  const kind = target.kind ?? "review";
+  const key = kind === "comments" ? commentsKey(target.repo, target.number) : reviewKey(target.repo, target.number);
   const running = [...jobs.values()].find((job) => job.key === key && job.state === "running");
   if (running) return { jobId: running.id };
 
   const job: Job = {
     id: randomUUID(),
     key,
+    kind,
     state: "running",
     step: "Starting",
     workspaceId: null,
@@ -373,14 +442,19 @@ export function startReviewJob(target: ReviewTarget, paseo: Paseo, settings: Pre
   runReview(job, target, paseo, settings).then(
     () => {
       job.state = "done";
-      job.step = job.outcome === "unchanged" ? "Already reviewed" : "Review started";
+      job.step =
+        job.outcome === "unchanged"
+          ? "Already reviewed"
+          : job.outcome === "no_comments"
+            ? "No comments to address"
+            : "Agent started";
       job.finishedAt = Date.now();
     },
     (error: unknown) => {
       job.state = "failed";
       job.error = error instanceof Error ? error.message : String(error);
       job.finishedAt = Date.now();
-      console.error(`Review of ${key} failed at "${job.step}": ${job.error}`);
+      console.error(`${kind === "comments" ? "Addressing comments on" : "Review of"} ${key} failed at "${job.step}": ${job.error}`);
     },
   );
   return { jobId: job.id };

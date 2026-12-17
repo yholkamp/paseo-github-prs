@@ -1,5 +1,5 @@
 import type { MySection, PullRequest, ReviewSection } from "../shared/rpc";
-import type { RawActor, RawCheck, RawPullRequest } from "./github";
+import type { RawActor, RawCheck, RawPullRequest, RawReview } from "./github";
 
 export interface ReviewRules {
   viewer: string;
@@ -76,6 +76,61 @@ function ciSummary(pr: RawPullRequest): Pick<Base, "ci" | "failingChecks" | "pen
   };
 }
 
+interface Activity {
+  body: string;
+  author: RawActor | null;
+}
+
+interface FeedbackInput<
+  C extends Activity & { createdAt: string },
+  R extends Activity & { submittedAt: string | null; state: RawReview["state"] },
+  T extends { isResolved: boolean; tail: { createdAt: string; author: RawActor | null } | undefined },
+> {
+  committedDate: string | undefined;
+  comments: C[];
+  reviews: R[];
+  threads: T[];
+}
+
+function isViewer(author: RawActor | null | undefined, rules: ReviewRules): boolean {
+  return !!author && normalizeLogin(author.login) === normalizeLogin(rules.viewer);
+}
+
+function isReviewer(author: RawActor | null | undefined, rules: ReviewRules): boolean {
+  return (
+    !!author &&
+    !isViewer(author, rules) &&
+    (author.__typename !== "Bot" || rules.botLogins.has(normalizeLogin(author.login)))
+  );
+}
+
+export function newFeedback<
+  C extends Activity & { createdAt: string },
+  R extends Activity & { submittedAt: string | null; state: RawReview["state"] },
+  T extends { isResolved: boolean; tail: { createdAt: string; author: RawActor | null } | undefined },
+>(input: FeedbackInput<C, R, T>, rules: ReviewRules): { comments: C[]; reviews: R[]; threads: T[] } {
+  const submitted = input.reviews.filter((review) => !!review.submittedAt && review.state !== "PENDING");
+  const open = input.threads.filter((thread) => !thread.isResolved && thread.tail);
+  const myLastActivity = latest([
+    input.committedDate,
+    ...input.comments.filter((comment) => isViewer(comment.author, rules)).map((comment) => comment.createdAt),
+    ...submitted.filter((review) => isViewer(review.author, rules)).map((review) => review.submittedAt),
+    ...open.filter((thread) => isViewer(thread.tail!.author, rules)).map((thread) => thread.tail!.createdAt),
+  ]);
+  const isNew = (entry: Activity, at: string) =>
+    !!entry.body.trim() &&
+    isReviewer(entry.author, rules) &&
+    !rules.readyPattern.test(entry.body) &&
+    (!myLastActivity || at > myLastActivity);
+  return {
+    threads: open.filter((thread) => isReviewer(thread.tail!.author, rules)),
+    comments: input.comments.filter((comment) => isNew(comment, comment.createdAt)),
+    reviews: submitted.filter(
+      (review) => (review.state === "COMMENTED" || review.state === "CHANGES_REQUESTED") && isNew(review, review.submittedAt!),
+    ),
+  };
+}
+
 export function describe(pr: RawPullRequest, rules: ReviewRules): Base {
   const viewer = normalizeLogin(rules.viewer);
   const reviews = pr.reviews.nodes.filter(
@@ -108,47 +163,31 @@ export function describe(pr: RawPullRequest, rules: ReviewRules): Base {
         : myLatest.state === "CHANGES_REQUESTED"
           ? "changes_requested"
           : "commented";
-  const isMe = (author: RawActor | null | undefined) => !!author && normalizeLogin(author.login) === viewer;
-  const isReviewer = (author: RawActor | null | undefined) =>
-    !!author &&
-    !isMe(author) &&
-    (author.__typename !== "Bot" || rules.botLogins.has(normalizeLogin(author.login)));
-  const threadTails = pr.reviewThreads.nodes.flatMap((thread) =>
-    thread && !thread.isResolved && thread.comments.nodes[0] ? [thread.comments.nodes[0]] : [],
+  const feedback = newFeedback(
+    {
+      committedDate: pr.commits.nodes[0]?.commit.committedDate,
+      comments,
+      reviews,
+      threads: pr.reviewThreads.nodes.flatMap((thread) =>
+        thread ? [{ isResolved: thread.isResolved, tail: thread.comments.nodes[0] ?? undefined }] : [],
+      ),
+    },
+    rules,
   );
-  const myLastActivity = latest([
-    pr.commits.nodes[0]?.commit.committedDate,
-    ...comments.filter((comment) => isMe(comment.author)).map((comment) => comment.createdAt),
-    ...mine.map((review) => review.submittedAt),
-    ...threadTails.filter((tail) => isMe(tail.author)).map((tail) => tail.createdAt),
-  ]);
-  const newComments =
-    threadTails.filter((tail) => isReviewer(tail.author)).length +
-    [
-      ...comments.map((comment) => ({ at: comment.createdAt, body: comment.body, author: comment.author })),
-      ...reviews
-        .filter((review) => review.state === "COMMENTED" || review.state === "CHANGES_REQUESTED")
-        .map((review) => ({ at: review.submittedAt!, body: review.body, author: review.author })),
-    ].filter(
-      (entry) =>
-        entry.body.trim() &&
-        isReviewer(entry.author) &&
-        !rules.readyPattern.test(entry.body) &&
-        (!myLastActivity || entry.at > myLastActivity),
-    ).length;
+  const newComments = feedback.threads.length + feedback.comments.length + feedback.reviews.length;
 
   const prAuthor = normalizeLogin(pr.author?.login ?? "");
   const otherReviewers = [
     ...new Set(
       reviews
-        .filter((review) => isReviewer(review.author) && review.author!.__typename !== "Bot")
+        .filter((review) => isReviewer(review.author, rules) && review.author!.__typename !== "Bot")
         .map((review) => review.author!.login)
         .filter((login) => normalizeLogin(login) !== prAuthor),
     ),
   ];
 
   const human = [...comments, ...reviews].filter(
-    (entry) => entry.author && entry.author.__typename !== "Bot" && !isMe(entry.author),
+    (entry) => entry.author && entry.author.__typename !== "Bot" && !isViewer(entry.author, rules),
   );
   const botsHere = [...comments, ...reviews].flatMap((entry) =>
     entry.author?.__typename === "Bot" ? [normalizeLogin(entry.author.login)] : [],

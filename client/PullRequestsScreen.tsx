@@ -118,6 +118,41 @@ function ReviewButton({
   );
 }
 
+function CommentsButton({
+  pr,
+  reviews,
+  theme,
+  styles,
+}: {
+  pr: PullRequest;
+  reviews: Reviews;
+  theme: PluginTheme;
+  styles: Styles;
+}) {
+  const job = reviews.jobFor(pr, "comments");
+  const record = reviews.recordFor(pr, "comments");
+  const running = job?.state === "running";
+  const upToDate = !!record && record.reviewedAt > pr.updatedAt;
+  if (!running && !upToDate && pr.newComments === 0) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        upToDate
+          ? `Open the agent addressing comments on pull request ${pr.number}`
+          : `Start an agent that addresses the new comments on pull request ${pr.number}`
+      }
+      accessibilityState={{ busy: running, disabled: running }}
+      disabled={running}
+      onPress={() => (upToDate ? reviews.open(record) : reviews.start(pr, true, "comments"))}
+      style={styles.smallButton}
+    >
+      <Icon name={running ? "Loader" : upToDate ? "Bot" : "Wrench"} size={12} color={theme.colors.foreground} />
+      <Text style={styles.smallButtonText}>{running ? `${job.step}…` : upToDate ? "Open fixes" : "Address comments"}</Text>
+    </Pressable>
+  );
+}
+
 function PullRequestCard({
   pr,
   tab,
@@ -157,7 +192,10 @@ function PullRequestCard({
           ))}
         </View>
         <View style={styles.metaSpacer} />
-        <ReviewButton pr={pr} own={tab === "mine"} reviews={reviews} theme={theme} styles={styles} />
+        <View style={styles.actions}>
+          {tab === "mine" ? <CommentsButton pr={pr} reviews={reviews} theme={theme} styles={styles} /> : null}
+          <ReviewButton pr={pr} own={tab === "mine"} reviews={reviews} theme={theme} styles={styles} />
+        </View>
       </View>
     </Pressable>
   );

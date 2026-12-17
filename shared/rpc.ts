@@ -190,17 +190,19 @@ export const reviewTarget = z.object({
   baseRefName: z.string(),
   isCrossRepository: z.boolean(),
   own: z.boolean().optional(),
+  kind: z.enum(["review", "comments"]).optional(),
 });
 
 export type ReviewTarget = z.infer<typeof reviewTarget>;
 
-export const reviewOutcome = z.enum(["new_workspace", "existing_workspace", "follow_up", "unchanged"]);
+export const reviewOutcome = z.enum(["new_workspace", "existing_workspace", "follow_up", "unchanged", "no_comments"]);
 
 export type ReviewOutcome = z.infer<typeof reviewOutcome>;
 
 export const reviewJob = z.object({
   id: z.string(),
   key: z.string(),
+  kind: z.enum(["review", "comments"]).default("review"),
   state: z.enum(["running", "done", "failed"]),
   step: z.string(),
   workspaceId: z.string().nullable(),
@@ -224,6 +226,10 @@ export type ReviewRecord = z.infer<typeof reviewRecord>;
 
 export function reviewKey(repo: string, number: number): string {
   return `${repo.toLowerCase()}#${number}`;
+}
+
+export function commentsKey(repo: string, number: number): string {
+  return `${reviewKey(repo, number)}/comments`;
 }
 
 export const startReview = defineRpc({
