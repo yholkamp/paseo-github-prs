@@ -32,6 +32,8 @@ function myBadge(pr: PullRequest): Badge {
       return { label: "Checks", tone: "muted" };
     case "review":
       return { label: "In review", tone: "muted" };
+    case "draft":
+      return { label: "Draft", tone: "muted" };
     default:
       return { label: "Not ready", tone: "muted" };
   }

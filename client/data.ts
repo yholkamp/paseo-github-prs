@@ -94,6 +94,7 @@ export const MY_SECTIONS: SectionInfo<MySection>[] = [
   { id: "checks", title: "Approved, checks running", collapsed: false },
   { id: "review", title: "Awaiting review", collapsed: false },
   { id: "bot", title: "Not marked ready for review yet", collapsed: false },
+  { id: "draft", title: "Drafts", collapsed: false },
 ];
 
 export const REVIEW_SECTIONS: SectionInfo<ReviewSection>[] = [

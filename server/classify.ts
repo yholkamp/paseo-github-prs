@@ -243,6 +243,7 @@ function isApproved(pr: Base): boolean {
 }
 
 export function mySection(pr: Base): MySection {
+  if (pr.isDraft) return "draft";
   if (pr.conflicting || pr.ci === "failure" || pr.reviewDecision === "changes_requested") return "action";
   if (pr.newComments > 0) return "comments";
   if (isApproved(pr)) return pr.ci === "pending" ? "checks" : "merge";

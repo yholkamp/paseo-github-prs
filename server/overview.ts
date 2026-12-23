@@ -19,7 +19,8 @@ type Values = ReturnType<typeof preferences.schema.parse>;
 
 const cache = new SharedCache<Omit<Overview, "stale">>("cache-overview.json");
 
-const BASE_QUERY = "is:pr is:open draft:false archived:false";
+const MINE_QUERY = "is:pr is:open archived:false author:@me";
+const REVIEW_QUERY = "is:pr is:open draft:false archived:false";
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 function byUpdated(a: PullRequest, b: PullRequest): number {
@@ -92,7 +93,7 @@ async function fetchOverview(scope: TokenScope, prefs: Values): Promise<Omit<Ove
   ].filter(Boolean);
   const { login, results, warnings } = await searchPullRequests(
     scope.token,
-    [`${BASE_QUERY} author:@me`, ...reviewQueries.map((query) => [BASE_QUERY, ...reviewFilters, query].join(" "))].map(
+    [MINE_QUERY, ...reviewQueries.map((query) => [REVIEW_QUERY, ...reviewFilters, query].join(" "))].map(
       (query) => scopedQuery(query, scope),
     ),
   );
