@@ -16,7 +16,7 @@ import {
   type ReviewTarget,
 } from "../shared/rpc";
 import { preferences } from "../shared/settings";
-import { loadPullRequestFeedback } from "./comments";
+import { loadPullRequestDescription, loadPullRequestFeedback } from "./comments";
 import { type GitHubRemote, git, githubRemotes, gitOk, parseGitHubRepo } from "./git";
 import { readConfigFile, writeConfigFile } from "./storage";
 import { listGitWorkspaces, type Paseo, type Workspace } from "./workspaces";
@@ -94,7 +94,22 @@ function renderPrompt(
     url: target.url,
     title: target.title,
   };
-  return template.replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
+  return template.replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match).trimEnd();
+}
+
+function withPlaceholder(template: string, name: string): string {
+  return template.includes(`{${name}}`) ? template : `${template}\n\n{${name}}`;
+}
+
+async function reviewDescription(job: Job, target: ReviewTarget): Promise<string> {
+  job.step = "Loading the description";
+  try {
+    return await loadPullRequestDescription(target.repo, target.number);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    job.warnings.push(`The pull request description could not be loaded, so the review runs without it: ${reason}`);
+    return "";
+  }
 }
 
 async function listCheckouts(paseo: Paseo): Promise<Checkout[]> {
@@ -331,16 +346,13 @@ async function runAddressComments(job: Job, target: ReviewTarget, paseo: Paseo, 
   job.workspaceId = workspace.id;
 
   job.step = "Starting agent";
-  const template = prefs.commentsPrompt.includes("{comments}")
-    ? prefs.commentsPrompt
-    : `${prefs.commentsPrompt}\n\n{comments}`;
   const agent = await startAgent(
     workspace,
     target,
     paseo,
     prefs,
     `Address comments #${target.number}`,
-    renderPrompt(template, target, branch, { comments: feedback.markdown }),
+    renderPrompt(withPlaceholder(prefs.commentsPrompt, "comments"), target, branch, { comments: feedback.markdown }),
     reviewedSha,
   );
   job.agentId = agent.id;
@@ -372,11 +384,13 @@ async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings:
     job.outcome = "unchanged";
     return;
   }
+  const description = await reviewDescription(job, target);
   if (previous && previousAgent && !target.own) {
     job.agentId = previousAgent.id;
     job.step = "Asking the review agent to re-review";
     await previousAgent.send(
-      renderPrompt(prefs.followUpPrompt, target, branch, {
+      renderPrompt(withPlaceholder(prefs.followUpPrompt, "description"), target, branch, {
+        description,
         previous: previous.headSha.slice(0, 12),
         head: reviewedSha.slice(0, 12),
       }),
@@ -391,7 +405,7 @@ async function runReview(job: Job, target: ReviewTarget, paseo: Paseo, settings:
       paseo,
       prefs,
       `Code review #${target.number}`,
-      renderPrompt(prefs.reviewPrompt, target, branch),
+      renderPrompt(withPlaceholder(prefs.reviewPrompt, "description"), target, branch, { description }),
       reviewedSha,
     );
     job.agentId = agent.id;

@@ -359,21 +359,21 @@ function PreferencesForm({
           />
           <SettingsInput
             label="Review prompt"
-            hint="First message sent to the review agent. Placeholders: {number}, {branch}, {base}, {repo}, {url}, {title}."
+            hint="First message sent to the review agent. Placeholders: {number}, {branch}, {base}, {repo}, {url}, {title}, {description}. The pull request description is added at the end when {description} is left out."
             initialValue={values.reviewPrompt}
             placeholder={DEFAULT_REVIEW_PROMPT}
             onChangeText={(text) => setDraft({ ...draft, reviewPrompt: text.trim() ? text : DEFAULT_REVIEW_PROMPT })}
           />
           <SettingsInput
             label="Re-review prompt"
-            hint="Sent to the previous review agent when the pull request has new commits since its review. Adds {previous} and {head} for the reviewed and new commits."
+            hint="Sent to the previous review agent when the pull request has new commits since its review. Adds {previous} and {head} for the reviewed and new commits. The current description is included the same way as in the review prompt."
             initialValue={values.followUpPrompt}
             placeholder={DEFAULT_FOLLOW_UP_PROMPT}
             onChangeText={(text) => setDraft({ ...draft, followUpPrompt: text.trim() ? text : DEFAULT_FOLLOW_UP_PROMPT })}
           />
           <SettingsInput
             label="Address comments prompt"
-            hint="Sent to the agent that handles new reviewer comments on your own pull requests. {comments} is replaced by the comments and review threads; the other placeholders are the same as for the review prompt."
+            hint="Sent to the agent that handles new reviewer comments on your own pull requests. {comments} is replaced by the comments and review threads; the other placeholders are the same as for the review prompt, except {description}."
             initialValue={values.commentsPrompt}
             placeholder={DEFAULT_COMMENTS_PROMPT}
             onChangeText={(text) => setDraft({ ...draft, commentsPrompt: text.trim() ? text : DEFAULT_COMMENTS_PROMPT })}

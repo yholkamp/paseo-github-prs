@@ -562,3 +562,23 @@ export async function fetchPullRequestFeedback(
   if (!pr) throw new GitHubError(`Pull request ${repo}#${number} was not found or the token cannot read it.`);
   return { login: data.viewer.login, pr };
 }
+
+export async function fetchPullRequestDescription(
+  token: string,
+  repo: string,
+  number: number,
+): Promise<{ url: string; body: string }> {
+  const [owner, name] = repo.split("/");
+  const { data } = await graphql<{
+    repository: { pullRequest: { url: string; body: string } | null } | null;
+  }>(
+    token,
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) { url body } }
+    }`,
+    { owner, name, number },
+  );
+  const pr = data.repository?.pullRequest;
+  if (!pr) throw new GitHubError(`Pull request ${repo}#${number} was not found or the token cannot read it.`);
+  return pr;
+}
